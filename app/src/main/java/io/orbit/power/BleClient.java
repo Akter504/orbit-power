@@ -22,6 +22,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import io.orbit.power.protocol.Profile;
 import io.orbit.power.protocol.Profiles;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -82,6 +83,40 @@ public final class BleClient {
   private Runnable pending;
   private boolean didRetry;
   private long readySince;
+  private boolean compatibility;
+  private long traceStart;
+  private int attempt, notifications;
+  // No payloads, identifiers, address or user information in the connection trace.
+  private final ArrayDeque<String> trace = new ArrayDeque<>();
+
+  private void log(String event) {
+    if (attempt == 0) return;
+    if (trace.size() >= 30) trace.removeFirst();
+    long elapsed = SystemClock.elapsedRealtime() - traceStart;
+    trace.addLast(
+        String.format(Locale.ROOT, "%d.%03d с  %s", elapsed / 1000, elapsed % 1000, event));
+  }
+
+  public String connectionLog() {
+    return String.join("\n", trace);
+  }
+
+  private String step() {
+    switch (phase) {
+      case LINK:
+        return "при подключении";
+      case MTU:
+        return "при согласовании размера пакета";
+      case SERVICES:
+        return "при поиске сервисов";
+      case SUBSCRIBE:
+        return "при включении уведомлений";
+      case READY:
+        return notifications == 0 ? "после подписки, до первых данных" : "после получения данных";
+      default:
+        return "во время подключения";
+    }
+  }
 
   public BleClient(Context context, Listener listener) {
     this.context = context.getApplicationContext();
@@ -189,6 +224,10 @@ public final class BleClient {
   public void connect(String address, Profile profile) {
     if (closed) return;
     reset();
+    trace.clear();
+    traceStart = SystemClock.elapsedRealtime();
+    attempt = 0;
+    compatibility = false;
     if (!available()) return;
     String mac = address == null ? "" : address.trim().toUpperCase(Locale.ROOT);
     if (profile == null || !BluetoothAdapter.checkBluetoothAddress(mac)) {
@@ -212,7 +251,14 @@ public final class BleClient {
   private void startLink() {
     if (closed || target == null || !available()) return;
     phase = Phase.LINK;
+    attempt++;
+    notifications = 0;
+    log("Попытка " + attempt + (compatibility ? " · без запроса MTU" : " · обычная"));
     try {
+      log(
+          target.getBondState() == BluetoothDevice.BOND_BONDED
+              ? "Сопряжение сохранено"
+              : "Нет сохранённого сопряжения");
       link = target.connectGatt(context, false, callbacks, BluetoothDevice.TRANSPORT_LE);
       if (link == null) {
         interrupted("Не удалось открыть соединение Bluetooth.");
@@ -238,12 +284,30 @@ public final class BleClient {
                 if (g != link) return;
                 if (status != BluetoothGatt.GATT_SUCCESS
                     || state == BluetoothProfile.STATE_DISCONNECTED) {
-                  interrupted(
-                      status == BluetoothGatt.GATT_SUCCESS
-                          ? "Соединение прервано. Проверь, что пауэрбанк рядом."
-                          : "Ошибка Bluetooth " + status + ". Закрой другие приложения для BLE.");
+                  log(
+                      "Разрыв · код "
+                          + status
+                          + " · "
+                          + step()
+                          + " · уведомлений "
+                          + notifications);
+                  if (status == 0x13) {
+                    // Remote termination does not tell us why. Try the default stack settings
+                    // once without explicitly requesting a larger MTU.
+                    compatibility = true;
+                    interrupted("Пауэрбанк прервал сеанс " + step() + " (код 19).");
+                  } else {
+                    interrupted(
+                        status == BluetoothGatt.GATT_SUCCESS
+                            ? "Связь прервалась " + step() + "."
+                            : "Сбой Bluetooth " + step() + " (код " + status + ").");
+                  }
                 } else if (state == BluetoothProfile.STATE_CONNECTED && phase == Phase.LINK) {
-                  requestMtu();
+                  log("Соединение установлено");
+                  if (compatibility) {
+                    // Give bonded peripherals a moment to finish their link setup.
+                    after(350, BleClient.this::discover);
+                  } else requestMtu();
                 }
               });
         }
@@ -253,7 +317,9 @@ public final class BleClient {
           // Discovery is valid even if the device declines the requested MTU.
           main.post(
               () -> {
-                if (g == link && phase == Phase.MTU) discover();
+                if (g != link) return;
+                log("MTU " + mtu + " · код " + status);
+                if (phase == Phase.MTU) discover();
               });
         }
 
@@ -262,6 +328,7 @@ public final class BleClient {
           main.post(
               () -> {
                 if (g != link || phase != Phase.SERVICES) return;
+                log("Поиск сервисов · код " + status);
                 if (status == BluetoothGatt.GATT_SUCCESS) subscribe();
                 else interrupted("Ошибка поиска сервисов Bluetooth " + status + ".");
               });
@@ -275,6 +342,7 @@ public final class BleClient {
                     || phase != Phase.SUBSCRIBE
                     || !CCCD.equals(d.getUuid())
                     || !isTelemetry(d.getCharacteristic())) return;
+                log("Подписка на уведомления · код " + status);
                 if (status != BluetoothGatt.GATT_SUCCESS) {
                   fail("Уведомления недоступны (код " + status + "). Проверь сопряжение.");
                   return;
@@ -324,13 +392,22 @@ public final class BleClient {
         () -> {
           if (g == link
               && (phase == Phase.SUBSCRIBE || phase == Phase.READY)
-              && isTelemetry(characteristic)) listener.onBytes(copy);
+              && isTelemetry(characteristic)) {
+            if (++notifications == 1) log("Первое уведомление · " + copy.length + " байт");
+            listener.onBytes(copy);
+          }
         });
   }
 
   private void requestMtu() {
     phase = Phase.MTU;
-    after(MTU_MS, this::discover);
+    log("Запрошено согласование MTU");
+    after(
+        MTU_MS,
+        () -> {
+          log("MTU не подтверждён за 3 с");
+          discover();
+        });
     try {
       if (!link.requestMtu(REQUEST_MTU)) discover();
     } catch (SecurityException denied) {
@@ -341,8 +418,9 @@ public final class BleClient {
   }
 
   private void discover() {
-    if (phase != Phase.MTU || link == null) return;
+    if ((phase != Phase.MTU && phase != Phase.LINK) || link == null) return;
     phase = Phase.SERVICES;
+    log("Запрошен список сервисов");
     after(SERVICES_MS, () -> interrupted("Истекло время поиска сервисов Bluetooth."));
     try {
       if (!link.discoverServices()) {
@@ -373,6 +451,7 @@ public final class BleClient {
         return;
       }
       phase = Phase.SUBSCRIBE;
+      log("Канал найден · включение уведомлений");
       after(SUBSCRIPTION_MS, () -> interrupted("Устройство не подтвердило подписку."));
       // Sole remote write: standard 0x2902 descriptor (notification opt-in).
       byte[] enable = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE.clone();
@@ -410,7 +489,11 @@ public final class BleClient {
     didRetry = true;
     phase = Phase.RETRY;
     after(RETRY_MS, this::startLink);
-    status("retry", "Связь прервалась. Повторяю подключение…");
+    status(
+        "retry",
+        compatibility
+            ? "Пауэрбанк завершил сеанс. Пробую без запроса MTU…"
+            : "Связь прервалась. Повторяю подключение…");
   }
 
   private boolean available() {
@@ -437,6 +520,7 @@ public final class BleClient {
   }
 
   private void fail(String reason) {
+    if (profile != null) log("Остановка · " + reason);
     reset();
     status("error", reason);
   }
@@ -490,6 +574,7 @@ public final class BleClient {
 
   public void stop() {
     if (closed) return;
+    if (profile != null) log("Сеанс закрыт приложением");
     reset();
     status("idle", "Нет подключения");
   }

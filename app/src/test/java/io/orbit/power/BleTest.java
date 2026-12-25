@@ -22,6 +22,27 @@ import org.robolectric.shadows.*;
 public class BleTest implements BleClient.Listener {
   @Implements(BluetoothGatt.class)
   public static class ModernGatt extends ShadowBluetoothGatt {
+    int mtuRequests;
+
+    @Override
+    @Implementation
+    protected boolean requestMtu(int mtu) {
+      mtuRequests++;
+      return super.requestMtu(mtu);
+    }
+
+    @Override
+    @Implementation
+    protected boolean writeCharacteristic(BluetoothGattCharacteristic c) {
+      throw new AssertionError("Unexpected characteristic write to " + c.getUuid());
+    }
+
+    @Override
+    @Implementation(minSdk = 33)
+    protected int writeCharacteristic(BluetoothGattCharacteristic c, byte[] payload, int mode) {
+      throw new AssertionError("Unexpected characteristic write to " + c.getUuid());
+    }
+
     @Implementation(minSdk = 33)
     protected int writeDescriptor(BluetoothGattDescriptor d, byte[] data) {
       assertEquals(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), d.getUuid());
@@ -33,6 +54,7 @@ public class BleTest implements BleClient.Listener {
 
   public void onStatus(String s, String desc) {
     state = s;
+    detail = desc;
     System.out.println(s + " " + desc);
   }
 
@@ -42,11 +64,14 @@ public class BleTest implements BleClient.Listener {
   }
 
   public void onBytes(byte[] b) {
+    notifications++;
     readouts.addAll(decoder.accept(b));
   }
 
   static final String addr = "AA:BB:CC:DD:EE:FF";
   String state;
+  String detail;
+  int notifications;
   Map<String, String> found = new LinkedHashMap<>();
   List<Readout> readouts = new ArrayList<>();
   Profile p = Profiles.byId("pb610");
@@ -133,6 +158,70 @@ public class BleTest implements BleClient.Listener {
     waitMs(100000);
     assertEquals(1, readouts.size());
     assertEquals("idle", state);
+  }
+
+  @Test
+  public void status19RetriesWithoutExplicitMtuAndIgnoresOldCallbacks() {
+    client.connect(addr, p);
+    BluetoothGatt first = sd.getBluetoothGatts().get(0);
+    ModernGatt old = (ModernGatt) shadowOf(first);
+    old.addDiscoverableService(svc);
+    old.allowCharacteristicNotification(characteristic);
+    old.getGattCallback().onConnectionStateChange(first, 0, BluetoothProfile.STATE_CONNECTED);
+    waitMs(1000);
+    assertEquals("ready", state);
+    assertEquals(1, old.mtuRequests);
+
+    old.getGattCallback().onConnectionStateChange(first, 19, BluetoothProfile.STATE_DISCONNECTED);
+    waitMs(2499);
+    assertEquals("retry", state);
+    assertTrue(old.isClosed());
+    assertEquals(1, sd.getBluetoothGatts().size());
+    waitMs(1);
+    assertEquals("connecting", state);
+    assertEquals(2, sd.getBluetoothGatts().size());
+
+    BluetoothGatt second = sd.getBluetoothGatts().get(1);
+    ModernGatt current = (ModernGatt) shadowOf(second);
+    current.addDiscoverableService(svc);
+    current.allowCharacteristicNotification(characteristic);
+    current.getGattCallback().onConnectionStateChange(second, 0, BluetoothProfile.STATE_CONNECTED);
+    waitMs(1000);
+    assertEquals("ready", state);
+    assertEquals(0, current.mtuRequests);
+    assertArrayEquals(new byte[] {1, 0}, current.getLatestWrittenBytes());
+
+    // Both links target the same service. Only callbacks from the active GATT count.
+    old.getGattCallback().onCharacteristicChanged(first, characteristic, new byte[] {1});
+    old.getGattCallback().onConnectionStateChange(first, 19, BluetoothProfile.STATE_DISCONNECTED);
+    waitMs(50);
+    assertEquals(0, notifications);
+    assertEquals("ready", state);
+    current.getGattCallback().onCharacteristicChanged(second, characteristic, new byte[] {2});
+    waitMs(5000);
+    assertEquals(1, notifications);
+    assertEquals("ready", state);
+    assertEquals(2, sd.getBluetoothGatts().size());
+  }
+
+  @Test
+  public void repeatedStatus19StopsAfterOneRetryAndKeepsSpecificError() {
+    client.connect(addr, p);
+    BluetoothGatt first = sd.getBluetoothGatts().get(0);
+    shadowOf(first).getGattCallback()
+        .onConnectionStateChange(first, 19, BluetoothProfile.STATE_DISCONNECTED);
+    waitMs(2500);
+    assertEquals("connecting", state);
+    BluetoothGatt second = sd.getBluetoothGatts().get(1);
+    shadowOf(second).getGattCallback()
+        .onConnectionStateChange(second, 19, BluetoothProfile.STATE_DISCONNECTED);
+    waitMs(60000);
+    assertEquals("error", state);
+    assertTrue(detail, detail.contains("19"));
+    assertFalse(detail, detail.toLowerCase(Locale.ROOT).contains("закрой другие приложения"));
+    assertEquals(2, sd.getBluetoothGatts().size());
+    assertTrue(shadowOf(first).isClosed());
+    assertTrue(shadowOf(second).isClosed());
   }
 
   @Test

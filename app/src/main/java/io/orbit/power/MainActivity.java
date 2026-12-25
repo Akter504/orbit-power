@@ -442,7 +442,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
             + " Connect.\n\n"
             + "Orbit слушает уведомления только при открытом приложении. Если значений нет,"
             + " подключи обычную нагрузку к пауэрбанку, чтобы состояние изменилось.\n\n"
-            + "Версия 0.1.0  ·  Профили: "
+            + "Версия 0.1.1  ·  Профили: "
             + models()
             + ".\nНезависимое приложение без доступа к интернету.");
   }
@@ -531,16 +531,32 @@ public final class MainActivity extends Ui implements BleClient.Listener {
     label.setBackground(bg((tint & 0x00ffffff) | 0x18000000, 12, 0));
     pad(label, 10, 6);
     if (!demo && !ready()) {
-      gap(content, 25);
-      add(content, new Art(this, "hero", GREEN), F, 206);
+      boolean failed = state.equals("error");
+      gap(content, failed ? 10 : 25);
+      add(content, new Art(this, "hero", GREEN), F, failed ? 145 : 206);
       gap(content, 12);
       full(content, centered(detail.isEmpty() ? "Нет подключения" : detail, 17, TEXT, true));
+      if (failed && detail.contains("код 19")) {
+        gap(content, 10);
+        full(
+            content,
+            centered(
+                "Включи сопряжение на PB610 ещё раз. Нажми «Подключить», пока мигает значок"
+                    + " Bluetooth.",
+                15,
+                MUTED,
+                false));
+      }
       gap(content, 18);
       if (busy()) full(content, action("Отменить", null, false, this::stop));
       else {
         if (state.equals("off") || denied)
           full(content, action("Открыть настройки", null, true, this::settings));
         else full(content, action("Подключить", "bluetooth", true, () -> connect(selected)));
+        if (!ble.connectionLog().isEmpty()) {
+          gap(content, 10);
+          full(content, action("Журнал связи", "info", false, this::showConnectionLog));
+        }
         full(content, link("Выбрать устройство", GREEN, () -> go(2)));
       }
       return;
@@ -656,7 +672,10 @@ public final class MainActivity extends Ui implements BleClient.Listener {
     }
     gap(content, 12);
     full(content, action("Диагностика связи", "info", false, this::diagnostics));
-    if (!demo) full(content, link("Отключиться", MUTED, this::stop));
+    if (!demo) {
+      full(content, link("Журнал связи", GREEN, this::showConnectionLog));
+      full(content, link("Отключиться", MUTED, this::stop));
+    }
   }
 
   private void metric(LinearLayout l, String title, String k, int digits, String unit) {
@@ -683,6 +702,22 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       gap(card, 4);
       full(card, text(stamp(key).isEmpty() ? "Нет данных" : stamp(key), 12, MUTED, false));
     }
+  }
+
+  private void showConnectionLog() {
+    String report = "Orbit 0.1.1 · Android " + Build.VERSION.RELEASE + "\n" + ble.connectionLog();
+    new AlertDialog.Builder(this)
+        .setTitle("Журнал связи")
+        .setMessage(report)
+        .setPositiveButton("Закрыть", null)
+        .setNeutralButton(
+            "Копировать",
+            (d, w) -> {
+              getSystemService(ClipboardManager.class)
+                  .setPrimaryClip(ClipData.newPlainText("Orbit BLE", report));
+              toast("Журнал скопирован");
+            })
+        .show();
   }
 
   private void diagnostics() {
@@ -748,6 +783,8 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       }
       full(content, link("Подключить по адресу", GREEN, this::addressDialog));
     }
+    if (!demo && !ble.connectionLog().isEmpty())
+      full(content, link("Журнал связи", GREEN, this::showConnectionLog));
     Set<String> keys = saved();
     if (!keys.isEmpty()) {
       heading("Мои пауэрбанки");
@@ -930,9 +967,9 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       note(
           demo
               ? "Демонстрационные данные не сохраняются. Для записи истории подключи свой"
-                    + " пауэрбанк."
+                  + " пауэрбанк."
               : "Здесь появятся графики заряда и мощности, когда пауэрбанк передаст первые"
-                    + " показания.");
+                  + " показания.");
       gap(content, 22);
       full(content, action("К устройствам", "devices", true, () -> go(2)));
       return;

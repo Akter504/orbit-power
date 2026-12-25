@@ -14,7 +14,7 @@ SRC=app/src/main
 "$TOOLS/aapt2" compile --dir "$SRC/res" -o out/res.zip
 # Android Studio injects the namespace via the Gradle plugin.
 sed 's/<manifest /<manifest package="io.orbit.power" /' "$SRC/AndroidManifest.xml" > out/AndroidManifest.xml
-"$TOOLS/aapt2" link -I "$JAR" --manifest out/AndroidManifest.xml --java out/gen --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 0.1.0 -o out/base.apk out/res.zip
+"$TOOLS/aapt2" link -I "$JAR" --manifest out/AndroidManifest.xml --java out/gen --min-sdk-version 26 --target-sdk-version 35 --version-code 2 --version-name 0.1.1 -o out/base.apk out/res.zip
 find "$SRC/java" out/gen -type f -name '*.java' | sort > out/java.list
 java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath "$JAR:$TOOLS/core-lambda-stubs.jar" -d out/classes @out/java.list
 find out/classes -name '*.class' | sort > out/dex.list

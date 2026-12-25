@@ -75,7 +75,7 @@ final class Art extends View {
     float w = getWidth() / density, h = getHeight() / density;
     c.save();
     c.scale(density, density);
-    if ("info".equals(type)) {
+    if ("info".equals(type) && w >= 40 && h >= 40) {
       c.translate(10, 10);
       w -= 20;
       h -= 20;
