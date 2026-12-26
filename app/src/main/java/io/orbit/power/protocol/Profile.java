@@ -19,4 +19,9 @@ public interface Profile {
   UUID characteristic();
 
   Decoder newDecoder();
+
+  /** Optional, verified physical identity for an individual model. */
+  default boolean hasBuiltInCableAt(int id) {
+    return false;
+  }
 }

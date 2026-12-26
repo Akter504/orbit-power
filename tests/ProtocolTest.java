@@ -15,6 +15,17 @@ public final class ProtocolTest {
           + "00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 03 00 00 00 00 "
           + "00 00 00 00 0C 8F";
 
+  // Synthetic PB610 output and input frames.
+  private static final String OUTPUT =
+      "AA 87 02 01 34 00 01 02 30 00 02 01 02 03 02 00 00 04 02 E1 "
+          + "00 06 02 5A 00 07 02 5A 00 09 1B 02 01 E1 00 00 28 23 C4 09 "
+          + "01 00 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 00 E0 E0";
+  private static final String INPUT =
+      "AA 87 03 01 3A 00 01 02 23 19 02 01 01 03 02 7D 00 04 02 00 "
+          + "00 24 04 10 0E 1A 0E 06 02 3C 00 07 02 3C 00 09 1B 02 00 00 "
+          + "00 00 00 00 00 00 01 02 7D 00 00 88 13 C4 09 03 00 00 00 00 "
+          + "00 00 00 00 7D 97";
+
   // Synthetic notification: 76.35%, port 2 delivering 9 V at 2 A.
   // These measurements are test data and must never appear as live readings.
   private static final String LOAD =
@@ -103,6 +114,41 @@ public final class ProtocolTest {
     } catch (UnsupportedOperationException expected) {
       checks++;
     }
+  }
+
+  private static void activePorts() {
+    Readout out = parse(OUTPUT);
+    value(out, "soc", 48);
+    value(out, "chargeState", 2);
+    value(out, "totalInputPower", 0);
+    value(out, "totalOutputPower", 22.5);
+    check(out.ports.size() == 3, "three ports in output frame");
+    Port supply = out.ports.get(0);
+    check(supply.id == 2 && supply.state == 1, "port 2 supplies power");
+    check(supply.volts == 9.0 && supply.amps == 2.5 && supply.watts == 22.5, "output units");
+    check(out.ports.get(1).id == 1 && out.ports.get(1).state == 0, "port 1 idle");
+    check(out.ports.get(2).id == 3 && out.ports.get(2).state == 0, "port 3 idle");
+    check(!out.values.containsKey("cell1Voltage"), "no cell voltage in output frame");
+
+    Readout in = parse(INPUT);
+    value(in, "soc", 35.25);
+    value(in, "chargeState", 1);
+    value(in, "totalInputPower", 12.5);
+    value(in, "totalOutputPower", 0);
+    value(in, "cell1Voltage", 3.6);
+    value(in, "cell2Voltage", 3.61);
+    value(in, "cellDeltaMv", 10);
+    value(in, "cellSumV", 7.21);
+    check(!in.values.containsKey("batteryTotalVoltage"), "derived cell sum is not a measured pack voltage");
+    check(!out.values.containsKey("cellDeltaMv"), "no fabricated cell data");
+    Profile model=Profiles.byId("pb610");
+    check(model.hasBuiltInCableAt(2) && !model.hasBuiltInCableAt(1) && !model.hasBuiltInCableAt(3), "physical cable id");
+    check(in.ports.size() == 3, "three ports in charging frame");
+    Port charging = in.ports.get(1);
+    check(charging.id == 1 && charging.state == 2, "port 1 receives power");
+    check(charging.volts == 5.0 && charging.amps == 2.5 && charging.watts == 12.5, "input units");
+    check(in.ports.get(0).id == 2 && in.ports.get(0).state == 0, "port 2 idle");
+    check(in.ports.get(2).id == 3 && in.ports.get(2).state == 0, "port 3 idle");
   }
 
   private static void scales() {
@@ -226,9 +272,10 @@ public final class ProtocolTest {
   public static void main(String[] args) {
     registry();
     capture();
+    activePorts();
     scales();
     streaming();
     rejections();
-    System.out.println("ProtocolTest OK: " + checks + " checks, including synthetic PB610 at 50%.");
+    System.out.println("ProtocolTest OK: " + checks + " checks, including 3 synthetic PB610 frames (idle, output, input).");
   }
 }

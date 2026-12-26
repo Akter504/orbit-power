@@ -30,6 +30,12 @@ final class Pb610Profile implements Profile {
     return CHARACTERISTIC;
   }
 
+  // Confirmed by the owner while powering the phone via the integrated cable.
+  @Override
+  public boolean hasBuiltInCableAt(int id) {
+    return id == 2;
+  }
+
   public Decoder newDecoder() {
     return new Pb610Decoder();
   }

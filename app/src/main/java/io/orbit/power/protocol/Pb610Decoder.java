@@ -162,6 +162,15 @@ final class Pb610Decoder implements Decoder {
           for (int i = 0; i < length / 2; i++) {
             values.put("cell" + (i + 1) + "Voltage", u16(p + i * 2) / 1000.0);
           }
+          // Both measurements must come from the SAME two-cell TLV.
+          // Keep derived fields distinct from a pack voltage supplied by the device.
+          if (length == 4) {
+            int v1 = u16(p), v2 = u16(p + 2);
+            if (v1 > 0 && v2 > 0 && v1 != 0xffff && v2 != 0xffff) {
+              values.put("cellDeltaMv", (double) Math.abs(v1 - v2));
+              values.put("cellSumV", (v1 + v2) / 1000.0);
+            }
+          }
           break;
         default:
           break;

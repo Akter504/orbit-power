@@ -442,7 +442,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
             + " Connect.\n\n"
             + "Orbit слушает уведомления только при открытом приложении. Если значений нет,"
             + " подключи обычную нагрузку к пауэрбанку, чтобы состояние изменилось.\n\n"
-            + "Версия 0.1.1  ·  Профили: "
+            + "Версия 0.1.2  ·  Профили: "
             + models()
             + ".\nНезависимое приложение без доступа к интернету.");
   }
@@ -615,7 +615,8 @@ public final class MainActivity extends Ui implements BleClient.Listener {
           add(portRow, new Art(this, "jack", port.state == 0 ? MUTED : GREEN), 23, 23);
           gap(portRow, 12);
           LinearLayout left = flex(portRow, vertical());
-          full(left, text("Порт " + port.id, 16, TEXT, true));
+          if (!demo) click(portRow, 0, 10, 0, () -> editPortName(port.id));
+          full(left, text(portLabel(port.id), 16, TEXT, true));
           String dir =
               port.state == 0
                   ? "Свободен"
@@ -639,21 +640,21 @@ public final class MainActivity extends Ui implements BleClient.Listener {
               W,
               W);
         }
-        if (!demo) note("Данные портов в " + clock(portStamp));
+        if (!demo) note(clock(portStamp) + "  ·  Нажми на порт, чтобы назвать его");
       }
       heading("Аккумулятор");
       LinearLayout data = full(content, box());
       pad(data, 16, 6);
       metric(data, "Заряд", "soc", 2, "%");
-      metric(data, "Температура", "temperature", 0, "°C");
-      metric(data, "Здоровье", "cellHealth", 0, "%");
-      metric(data, "Циклы", "cellCycleCount", 0, "");
-      metric(data, "Остаток", "remainCapacity", 0, "мА·ч");
-      metric(data, "Напряжение", "batteryTotalVoltage", 3, "В");
-      metric(data, "Ток", "batteryCurrent", 3, "А");
+      if (values.containsKey("cellCycleCount")) metric(data, "Циклы", "cellCycleCount", 0, "");
+      if (values.containsKey("cellMaxTemp"))
+        metric(data, "Макс. по элементам", "cellMaxTemp", 0, "°C");
       for (int i = 1; i <= 16; i++)
         if (values.containsKey("cell" + i + "Voltage"))
           metric(data, "Элемент " + i, "cell" + i + "Voltage", 3, "В");
+      if (values.containsKey("cellDeltaMv"))
+        metric(data, "Разница напряжений", "cellDeltaMv", 0, "мВ");
+      if (values.containsKey("cellSumV")) metric(data, "Сумма по элементам", "cellSumV", 3, "В");
       if (values.containsKey("operatingMode")) {
         String[] modes = {"Защита от холода", "Холодный", "Оптимальный", "Нагрев", "Термозащита"};
         line(data);
@@ -662,8 +663,13 @@ public final class MainActivity extends Ui implements BleClient.Listener {
         flex(item, text("Режим", 15, MUTED, false));
         add(item, text(modes[(int) val("operatingMode")], 15, TEXT, true), W, W);
       }
-      if (values.containsKey("cellMaxTemp"))
-        metric(data, "Макс. температура", "cellMaxTemp", 0, "°C");
+      if (!values.containsKey("cellCycleCount")) metric(data, "Циклы", "cellCycleCount", 0, "");
+      metric(data, "Температура", "temperature", 0, "°C");
+      metric(data, "Здоровье", "cellHealth", 0, "%");
+      metric(data, "Остаток", "remainCapacity", 0, "мА·ч");
+      if (values.containsKey("batteryTotalVoltage") || !values.containsKey("cellSumV"))
+        metric(data, "Напряжение батареи", "batteryTotalVoltage", 3, "В");
+      metric(data, "Ток батареи", "batteryCurrent", 3, "А");
       if (values.containsKey("totalChargeCapacity"))
         metric(data, "Заряжено всего", "totalChargeCapacity", 0, "мА·ч");
       if (values.containsKey("totalDischargeCapacity"))
@@ -676,6 +682,44 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       full(content, link("Журнал связи", GREEN, this::showConnectionLog));
       full(content, link("Отключиться", MUTED, this::stop));
     }
+  }
+
+  private String portLabel(int portId) {
+    Profile model = demo ? Profiles.byId("pb610") : profile(selected);
+    String label =
+        model != null && model.hasBuiltInCableAt(portId) ? "Встроенный кабель" : "Порт " + portId;
+    if (demo) return label;
+    return prefs.getString("port." + selected + "." + portId, label);
+  }
+
+  private void editPortName(int portId) {
+    String key = "port." + selected + "." + portId;
+    LinearLayout body = vertical();
+    pad(body, 20, 6);
+    EditText input = full(body, new EditText(this));
+    input.setSingleLine(true);
+    input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(26)});
+    input.setText(portLabel(portId));
+    input.selectAll();
+    full(body, text("Имя сохранится только для этого пауэрбанка в Orbit.", 14, MUTED, false));
+    new AlertDialog.Builder(this)
+        .setTitle("Порт " + portId)
+        .setView(body)
+        .setPositiveButton(
+            "Сохранить",
+            (dialog, which) -> {
+              String name = input.getText().toString().trim();
+              prefs.edit().putString(key, name.isEmpty() ? null : name).apply();
+              render(false);
+            })
+        .setNegativeButton("Отмена", null)
+        .setNeutralButton(
+            "Сбросить",
+            (dialog, which) -> {
+              prefs.edit().remove(key).apply();
+              render(false);
+            })
+        .show();
   }
 
   private void metric(LinearLayout l, String title, String k, int digits, String unit) {
@@ -705,7 +749,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
   }
 
   private void showConnectionLog() {
-    String report = "Orbit 0.1.1 · Android " + Build.VERSION.RELEASE + "\n" + ble.connectionLog();
+    String report = "Orbit 0.1.2 · Android " + Build.VERSION.RELEASE + "\n" + ble.connectionLog();
     new AlertDialog.Builder(this)
         .setTitle("Журнал связи")
         .setMessage(report)
@@ -713,18 +757,30 @@ public final class MainActivity extends Ui implements BleClient.Listener {
         .setNeutralButton(
             "Копировать",
             (d, w) -> {
-              getSystemService(ClipboardManager.class)
-                  .setPrimaryClip(ClipData.newPlainText("Orbit BLE", report));
+              copyPrivate("Orbit BLE", report);
               toast("Журнал скопирован");
             })
         .show();
   }
 
+  private String shortAddress(String key) {
+    return DevicePrivacy.mask(address(key));
+  }
+
+  private void copyPrivate(String label, String data) {
+    ClipData clip = ClipData.newPlainText(label, data);
+    PersistableBundle extras = new PersistableBundle();
+    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+    clip.getDescription().setExtras(extras);
+    getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+  }
+
   private void diagnostics() {
     Profile p = demo ? Profiles.byId("pb610") : profile(selected);
     if (p == null) return;
+    boolean decoded = !raw.isEmpty();
     String message =
-        (demo ? "Демо · сохранённый пакет" : statusName() + " · " + address(selected))
+        (demo ? "Демо · тестовый пакет" : statusName() + " · " + shortAddress(selected))
             + "\nСервис "
             + p.service().toString().substring(4, 8).toUpperCase(Locale.ROOT)
             + "  ·  канал "
@@ -733,12 +789,9 @@ public final class MainActivity extends Ui implements BleClient.Listener {
             + (demo ? "—" : incoming)
             + "  ·  разобрано: "
             + packets
-            + "\n\n"
-            + (!raw.isEmpty()
-                ? "Последний проверенный пакет\n" + raw
-                : lastChunk.isEmpty()
-                    ? "Нет входящих данных. Проверь, что другие приложения отключены от пауэрбанка."
-                    : "Последнее уведомление без разбора\n" + lastChunk);
+            + (raw.isEmpty() && lastChunk.isEmpty()
+                ? "\n\nНет входящих данных. Проверь подключение."
+                : "\n\nСодержимое пакета скрыто.");
     AlertDialog.Builder b =
         new AlertDialog.Builder(this)
             .setTitle("Диагностика")
@@ -747,12 +800,16 @@ public final class MainActivity extends Ui implements BleClient.Listener {
     String data = raw.isEmpty() ? lastChunk : raw;
     if (!data.isEmpty())
       b.setNeutralButton(
-          "Копировать HEX",
-          (d, w) -> {
-            getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText("Orbit", data));
-            toast("Пакет скопирован");
-          });
+          "Показать HEX",
+          (d, w) -> new AlertDialog.Builder(this)
+              .setTitle(decoded ? "Проверенный пакет" : "Уведомление без разбора")
+              .setMessage("Перед отправкой проверь данные устройства.\n\n" + data)
+              .setPositiveButton("Закрыть", null)
+              .setNeutralButton("Копировать HEX", (dialog, button) -> {
+                copyPrivate("Orbit", data);
+                toast("Пакет скопирован");
+              })
+              .show());
     b.show();
   }
 
@@ -762,7 +819,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       LinearLayout live = full(content, box());
       full(live, text(name(selected), 19, TEXT, true));
       gap(live, 4);
-      full(live, text(statusName() + "  ·  " + address(selected), 14, GREEN, false));
+      full(live, text(statusName() + "  ·  " + shortAddress(selected), 14, GREEN, false));
       gap(live, 8);
       full(live, link("Отключиться", TEXT, this::stop));
       note("Для поиска другого устройства отключись от текущего.");
@@ -828,7 +885,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
     LinearLayout lines = flex(r, vertical());
     full(lines, text(name(k), 17, TEXT, true));
     gap(lines, 4);
-    full(lines, text(address(k), 14, MUTED, false));
+    full(lines, text(shortAddress(k), 14, MUTED, false));
     gap(lines, 5);
     full(lines, text(detail, 13, BLUE, false));
     add(r, new Art(this, "arrow", MUTED), 21, 21);
@@ -903,6 +960,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
     Set<String> keys = saved();
     keys.remove(id);
     SharedPreferences.Editor e = prefs.edit().putStringSet("known", keys).remove("alias." + id);
+    for (String k : prefs.getAll().keySet()) if (k.startsWith("port." + id + ".")) e.remove(k);
     if (id.equals(prefs.getString("last", "")))
       e.putString("last", keys.isEmpty() ? "" : keys.iterator().next());
     e.apply();
@@ -925,6 +983,9 @@ public final class MainActivity extends Ui implements BleClient.Listener {
             false));
     EditText input = full(form, new EditText(this));
     input.setSingleLine(true);
+    input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+        | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
     input.setHint("XX:XX:XX:XX:XX:XX");
     input.setTypeface(Typeface.MONOSPACE);
     input.setFilters(
@@ -974,7 +1035,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
       full(content, action("К устройствам", "devices", true, () -> go(2)));
       return;
     }
-    full(content, text(name(selected) + "  ·  " + address(selected), 14, MUTED, false));
+    full(content, text(name(selected) + "  ·  " + shortAddress(selected), 14, MUTED, false));
     if (historyError) {
       note("Не удалось открыть историю. Проверь свободное место на телефоне.");
       return;
@@ -1078,7 +1139,7 @@ public final class MainActivity extends Ui implements BleClient.Listener {
                       String id = selected;
                       confirm(
                           "Удалить замеры?",
-                          name(id) + " · " + address(id) + "\nВосстановить историю не получится.",
+                          name(id) + " · " + shortAddress(id) + "\nВосстановить историю не получится.",
                           "Удалить",
                           () -> {
                             history.clear(id);
