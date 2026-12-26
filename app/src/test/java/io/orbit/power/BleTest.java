@@ -20,6 +20,14 @@ import org.robolectric.shadows.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE, shadows = BleTest.ModernGatt.class)
 public class BleTest implements BleClient.Listener {
+  @Test
+  public void maskAddressForDisplay() {
+    assertEquals("••:••:••:••:EE:FF", DevicePrivacy.mask(addr));
+    assertEquals("••••", DevicePrivacy.mask(null));
+    assertEquals("••••", DevicePrivacy.mask("private label"));
+    assertEquals("••••", DevicePrivacy.mask(addr + " extra"));
+  }
+
   @Implements(BluetoothGatt.class)
   public static class ModernGatt extends ShadowBluetoothGatt {
     int mtuRequests;
